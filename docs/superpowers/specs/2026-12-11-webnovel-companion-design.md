@@ -52,10 +52,10 @@ Use a shared Expo Router and React Native application written in TypeScript, tar
 - **Android client:** Expo/React Native, built as a production Android app with EAS Build or an equivalent local Android build.
 - **Desktop web client:** the same Expo Router interface exported for web and hosted as a static web application.
 - **Authentication, database, and server functions:** Supabase Auth, Supabase PostgreSQL, and Supabase Edge Functions.
-- **Sign-in:** email magic link with an Android deep-link redirect and a separate web redirect.
-- **Database access:** user-scoped Supabase access with row-level security; server-only secrets never reach either client.
-- **Search:** PostgreSQL full-text search over the latest visible revision of each entry.
-- **AI:** a Supabase Edge Function that calls the OpenAI Responses API with structured JSON output. The API key and model name come from server-only environment variables.
+- **Sign-in:** email magic link with an Android deep-link redirect and a separate web redirect, plus a 6-digit email OTP fallback so Android sign-in is not blocked by cross-device email opens or in-app email browsers.
+- **Database access and sync:** user-scoped Supabase access with row-level security; spoiler-filtered reads and atomic multi-table writes run through PostgreSQL views and RPC functions so visibility and transaction rules are enforced in the database. Cross-client sync is pull-based (refetch on navigation, focus, and writes); no Realtime subscription layer is required for the first release. Server-only secrets never reach either client.
+- **Search:** PostgreSQL full-text search over per-revision search columns filtered to only the latest visible revision of each non-archived entry, using `'simple'` tokenization and/or `pg_trgm` matching on names and aliases alongside full-text search on summaries and details so proper nouns and transliterated webnovel terms match reliably.
+- **AI:** a Supabase Edge Function that calls the OpenAI Responses API with structured JSON output, bounded by explicit request timeouts and PostgreSQL-backed per-account rate limiting. The API key and model name come from server-only environment variables.
 - **Styling:** shared responsive React Native components with accessible labels, keyboard operation on web, visible focus, Android back navigation, and mobile-friendly touch targets.
 - **Testing:** Jest with `jest-expo` and React Native Testing Library, database integration tests for security and transactions, Playwright for desktop web workflows, and Maestro for Android workflows.
 
@@ -65,7 +65,7 @@ No separate search service, background worker, vector database, general provider
 
 ### Library
 
-The library lists existing webnovels being read, their current chapter, and recent glossary activity. It provides the add-novel form and navigation to each novel. Empty and loading states use the same page structure and do not expose entries from other accounts.
+The library lists existing webnovels being read, their current chapter, and recent visible glossary activity. It provides cross-novel spoiler-safe search, the add-novel form, edit and delete actions for novel metadata (with confirmation before destructive novel deletion), and navigation to each novel. Empty and loading states use the same page structure and do not expose entries from other accounts.
 
 ### Novel dashboard
 
@@ -75,28 +75,28 @@ The dashboard provides:
 - Search and category filters.
 - A visible entry list with names and summaries appropriate to current progress.
 - Actions to add an entry manually and paste a chapter excerpt.
-- Recent visible glossary activity.
+- Recent visible glossary activity, derived from visible `entry_revisions` of non-archived entries ordered by `created_at` descending.
 
 Changing chapter progress updates the dashboard and all entry results. Moving backward hides newer content without deleting it.
 
 ### Entry page
 
-An entry page shows the latest revision at or before the novel's current chapter:
+An entry page shows the latest revision at or before the novel's current chapter for a non-archived entry:
 
 - Display name and aliases.
 - Category.
 - Summary and longer details.
-- Related entries rendered as wiki-style links.
+- Related entries rendered in a dedicated wiki-style links section backed by `entry_revision_links` (not inline `[[Entry]]` syntax inside Markdown `details`), so link visibility stays strictly database-enforced.
 - Revision chapter and supporting source quote, when present.
-- Manual edit action.
+- Manual edit action (defaulting to the novel's current chapter) and an archive action with confirmation to remove mistaken or duplicate entries without mutating revision history.
 
-Entries with no revision at or before current progress do not appear and return the same not-found response as nonexistent entries. Related links are omitted unless their target is also visible at current progress.
+Entries that are archived or have no revision at or before current progress do not appear and return the same not-found response as nonexistent entries. Related links are omitted unless their target is also non-archived and visible at current progress.
 
 ### AI review
 
-The review view receives an excerpt and its chapter number. It presents each suggestion as a new entry or an update to a specific existing entry. Updates show the current visible revision beside the proposed full replacement revision.
+The review view receives an excerpt and its chapter number. It presents each suggestion as a new entry or an update to a specific existing entry. Updates show the revision visible at `excerpt.chapter_number` beside the proposed full replacement revision. If an entry already has a visible revision newer than `excerpt.chapter_number` (up to `current_chapter`), the UI notes that the newer revision will continue to take precedence at current progress.
 
-The reader can accept, edit, or reject each suggestion. Saving applies only accepted suggestions in one transaction. Rejected suggestions are discarded. The application never auto-accepts a suggestion.
+The reader can accept, edit, or reject each suggestion. Editing an accepted AI suggestion keeps `origin` as AI-assisted and keeps `source_quote` read-only (or re-validated as a verbatim excerpt substring) so citation integrity cannot be broken. New entries in the same batch may link to existing entries or to other draft entries via temporary batch IDs; rejecting a draft entry automatically drops any pending links targeting it and reflects the removal in the diff. Saving applies only accepted suggestions in one transaction. Rejected suggestions are discarded. The application never auto-accepts a suggestion.
 
 ## Domain model and storage
 
@@ -108,9 +108,11 @@ All content is scoped to an account and a novel.
 - `user_id`: owner reference.
 - `title`: required title of the existing webnovel.
 - `author`: optional author name.
-- `source_url`: optional reading/reference link.
+- `source_url`: optional reading/reference link, restricted to `http://` or `https://` URLs.
 - `current_chapter`: nonnegative integer, initially zero.
 - `created_at` and `updated_at`: timestamps.
+
+Novels may be updated or deleted by their owner. Deleting a novel cascades to its entries, revisions, links, and source excerpts.
 
 ### `entries`
 
@@ -118,35 +120,43 @@ An entry is a stable identity within one novel, not a container for spoiler-visi
 
 - `id`: UUID primary key.
 - `novel_id`: owning novel.
+- `archived_at`: nullable timestamp; when set, the entry is hidden from all reads, search, counts, links, activity, and AI candidates.
 - `created_at`: timestamp.
+- A unique constraint on `(novel_id, id)` supports database-enforced same-novel foreign keys.
 
 ### `entry_revisions`
 
 Every manual or AI-assisted create/edit operation writes a complete revision snapshot.
 
 - `id`: UUID primary key.
+- `novel_id`: owning novel (with a composite foreign key `(novel_id, entry_id)` referencing `entries(novel_id, id)`).
 - `entry_id`: stable entry identity.
 - `chapter_number`: nonnegative integer no greater than the novel's current chapter when saved.
 - `name`: display name for this revision.
 - `aliases`: text array for this revision.
-- `category`: character, faction, place, ability, item, concept, or event.
+- `category`: `TEXT` with a `CHECK` constraint allowing `character`, `faction`, `place`, `ability`, `item`, `concept`, or `event`.
 - `summary`: short plain-text summary.
 - `details`: longer Markdown details.
+- `search_vector`: generated per-revision `tsvector` indexed for search queries over visible revisions (paired with trigram/prefix matching on `name` and `aliases`).
 - `source_excerpt_id`: nullable source reference.
 - `source_quote`: nullable exact quote from the source excerpt.
 - `base_revision_id`: nullable previous revision used for concurrency checks.
 - `origin`: manual or AI-assisted.
 - `created_at`: timestamp.
+- A unique constraint on `(novel_id, id)` supports database-enforced same-novel foreign keys from `entry_revision_links`.
 
-The visible revision is the row with the greatest `chapter_number` at or before current progress, breaking ties by `created_at` and then `id`. An entry with no qualifying revision is invisible. A later revision cannot overwrite or mutate an earlier one.
+The visible revision is the row with the greatest `chapter_number` at or before current progress, breaking ties by `created_at` and then `id`. An entry that is archived or has no qualifying revision is invisible. A later revision cannot overwrite or mutate an earlier one; client RLS policies forbid `UPDATE` and `DELETE` on `entry_revisions` (deletions occur only via cascading novel deletion).
+
+Recent visible glossary activity is derived from `entry_revisions` joined with non-archived `entries` where `chapter_number <= novel.current_chapter`, ordered by `created_at` descending.
 
 ### `entry_revision_links`
 
-- `revision_id`: revision containing the relationship.
-- `target_entry_id`: related entry in the same novel.
-- A unique constraint prevents duplicate targets within a revision.
+- `novel_id`: owning novel.
+- `revision_id`: revision containing the relationship (composite foreign key `(novel_id, revision_id)` referencing `entry_revisions(novel_id, id)`).
+- `target_entry_id`: related entry in the same novel (composite foreign key `(novel_id, target_entry_id)` referencing `entries(novel_id, id)`).
+- A unique constraint prevents duplicate targets within a revision, and a database check/trigger prevents self-links (`entry_revisions.entry_id != target_entry_id`).
 
-Links are resolved against visible target revisions at read time. A relationship never reveals a hidden target's current or future name.
+Links are resolved against non-archived visible target revisions at read time. A relationship never reveals a hidden or archived target's current or future name.
 
 ### `source_excerpts`
 
@@ -156,51 +166,60 @@ Links are resolved against visible target revisions at read time. A relationship
 - `content`: complete supplied excerpt, stored only when accepted changes are saved.
 - `created_at`: timestamp.
 
-An accepted AI revision references its source excerpt and exact supporting quote. The quote must be a verbatim substring of that excerpt. Manual revisions may omit both fields.
+An accepted AI revision references its source excerpt and exact supporting quote. The quote must be a verbatim substring of that excerpt. Manual revisions may omit both fields. Like `entry_revisions`, `source_excerpts` allows no client `UPDATE` or `DELETE` via RLS (cascading only on novel deletion).
+
+### `ai_rate_limit_events`
+
+- `id`: UUID primary key.
+- `user_id`: authenticated user reference.
+- `created_at`: timestamp.
+
+Used by the Edge Function (via PostgreSQL) to enforce a sliding-window per-account rate limit across stateless Edge Function instances. Stores no excerpt text or model output.
 
 ## AI-assisted data flow
 
 1. The reader submits an excerpt of at most 40,000 characters, its chapter number, and the novel ID. Inputs beyond the limit are rejected, never silently truncated.
-2. The server verifies ownership, chapter validity, and input size.
-3. The server loads only revisions visible at current progress and supplies them as update candidates.
-4. The server asks the model for structured create/update suggestions. The prompt requires use of only the supplied excerpt, complete replacement revisions, stable entry IDs for updates, and an exact supporting quote for every suggestion.
-5. The server validates the JSON schema, entry ownership, categories, chapter values, links, and exact quotes. Invalid output produces no glossary changes.
-6. The active Android or web client renders editable diffs. AI output is treated as untrusted input until reviewed.
+2. The server verifies ownership, chapter validity (`0 <= excerpt.chapter_number <= novel.current_chapter`), input size, and the per-account rate limit in `ai_rate_limit_events`.
+3. The server loads non-archived revisions visible **at `excerpt.chapter_number`** (not `current_chapter`, so later revisions between `excerpt.chapter_number` and `current_chapter` cannot bleed into an earlier-chapter snapshot). To keep prompts bounded as a glossary grows, the server selects update candidates by matching visible names/aliases/search terms against the excerpt plus recently active entries, supplying full `details` only for matched candidates up to a configured context budget while keeping unmatched entries compact or excluded.
+4. The server asks the model for structured create/update suggestions within an explicit timeout budget. The prompt requires use of only the supplied excerpt, complete replacement revisions, stable entry IDs for updates, temporary draft IDs for same-batch links to newly proposed entries, and an exact supporting quote for every suggestion.
+5. The server validates the JSON schema, entry ownership, categories, chapter values, links (including valid draft IDs and no self-links), and supporting quotes. Quote verification normalizes whitespace, line breaks, and smart punctuation to locate the quote in the supplied excerpt and stores the exact verbatim substring from the original excerpt. If individual suggestions fail quote or link validation while other suggestions are valid, the server drops only the invalid suggestions and notifies the review UI; if the payload is malformed or no valid suggestions remain, it returns a retryable error with no glossary changes.
+6. The active Android or web client renders editable diffs. AI output is treated as untrusted input until reviewed. Rejecting a draft entry removes any pending links pointing to it.
 7. The reader submits accepted suggestions with their original `base_revision_id` values where applicable.
-8. The server repeats validation, confirms that each base revision is still current, and saves accepted entries, revisions, relationships, and source excerpts in one transaction.
+8. The server invokes a PostgreSQL RPC that repeats validation, confirms that each `base_revision_id` is still the latest revision at or before `excerpt.chapter_number`, resolves temporary draft IDs to newly created `entries.id` UUIDs, and saves accepted entries, revisions, relationships, and the source excerpt in one database transaction.
 
-If an entry changed after suggestions were generated, the server returns a conflict response and requires the reader to review against the latest visible revision. The first release does not attempt automatic three-way merging.
+If an entry changed after suggestions were generated, the transaction rolls back and returns a conflict response identifying the conflicted entries. The client reloads those entries' latest revisions as of `excerpt.chapter_number` for review while preserving the reader's unsaved edits to non-conflicting suggestions. The first release does not attempt automatic three-way merging.
 
 ## Spoiler and search rules
 
-Spoiler filtering is a database-query concern, not only a CSS or client-side rule.
+Spoiler filtering is a database-query concern, enforced through RLS policies and PostgreSQL views/RPCs rather than client-side filtering.
 
-- All entry reads select the latest visible revision using the owning novel's current chapter.
-- Search queries compute searchable text only from visible revisions; no stored search document may retain content beyond current progress.
+- All entry reads select the latest visible revision of non-archived entries using the owning novel's current chapter.
+- Search queries resolve the latest visible revision per non-archived entry before evaluating per-revision `search_vector` / trigram matches; no mutable entry-level search table may retain content beyond current progress.
 - Names, aliases, categories, summaries, details, quotes, related-entry labels, activity text, and result counts obey the same rule.
-- Hidden entries do not produce "hidden result" hints or contribute to visible counts.
-- AI update candidates contain no future revisions.
+- Hidden or archived entries do not produce "hidden result" hints or contribute to visible counts.
+- AI update candidates contain only non-archived revisions at or before `excerpt.chapter_number` (which is itself at or before `current_chapter`).
 - A chapter value above current progress is rejected when adding an excerpt or revision.
-- Reducing current progress changes visibility only; no revisions or sources are deleted.
+- Reducing current progress changes visibility only; no revisions or sources are deleted. Saving a revision while rewound writes a snapshot at the rewound chapter without disclosing whether future revisions exist; advancing progress later naturally restores higher-chapter revisions.
 - Every database policy verifies novel ownership through the authenticated user.
 
 ## Error handling
 
-- Empty excerpts, excerpts over 40,000 characters, invalid chapter values, and malformed fields return actionable validation messages.
+- Empty excerpts, excerpts over 40,000 characters, invalid chapter values, invalid URL schemes, and malformed fields return actionable validation messages.
+- Rate-limit violations return a clear retry-later message without modifying glossary data.
 - AI timeouts and provider failures leave the excerpt in the active client's form for retry and write no glossary changes.
-- Malformed or quote-invalid AI responses show a retryable generation error and write no glossary changes.
-- Unauthorized or spoiler-hidden resources return a generic not-found response.
-- Stale updates return a conflict response and reload the latest visible revision for review.
+- Malformed AI responses or responses with zero quote-valid suggestions show a retryable generation error and write no glossary changes; individually invalid suggestions in an otherwise valid response are dropped with a non-blocking notice in the review UI.
+- Unauthorized, archived, or spoiler-hidden resources return a generic not-found response.
+- Stale updates return a conflict response, roll back the batch, reload the conflicted entries' latest revisions for the target chapter, and preserve unsaved edits to non-conflicting suggestions in the review form.
 - Any failure while saving accepted changes rolls back the entire batch.
 - Empty search results and empty glossaries explain the next available action without indicating that hidden entries exist.
 
 ## Security and privacy
 
 - Require authentication for all library, entry, excerpt, search, and AI routes.
-- Enable and test row-level security on every user-owned table.
+- Enable and test row-level security on every user-owned table, including forbidding client `UPDATE`/`DELETE` on `entry_revisions` and `source_excerpts`.
 - Keep the AI API key in server-only environment configuration.
-- Treat entry Markdown and AI-generated text as untrusted; render Markdown without raw HTML execution.
-- Rate-limit AI generation per authenticated account to reduce accidental cost.
+- Treat entry Markdown and AI-generated text as untrusted; render Markdown without raw HTML execution and restrict `novels.source_url` and Markdown links to `http://` and `https://`.
+- Rate-limit AI generation per authenticated account using PostgreSQL-backed tracking in `ai_rate_limit_events` to reduce accidental cost.
 - Do not log excerpt contents, model responses, or the AI key in application logs.
 
 ## Verification
@@ -208,32 +227,36 @@ Spoiler filtering is a database-query concern, not only a CSS or client-side rul
 ### Unit and component tests
 
 - Select the correct revision for progress before, at, and after revision chapters.
-- Hide entries with no visible revision and links with invisible targets.
+- Hide archived entries, entries with no visible revision, and links with invisible or archived targets.
 - Verify that reducing progress hides later names, aliases, details, quotes, and activity.
-- Validate structured AI output and reject non-verbatim quotes.
+- Validate structured AI output, normalize whitespace/smart-quote matches back to exact excerpt substrings, drop individually quote-invalid suggestions without discarding valid ones, and reject responses with zero valid suggestions.
+- Prune pending same-batch links when their target draft entry is rejected during review, and preserve non-conflicting review edits after a conflict response.
 - Render accessible add-novel, excerpt, review-diff, entry, and progress controls.
-- Prevent raw HTML in Markdown from executing.
+- Prevent raw HTML execution and non-`http(s)` links in Markdown and `source_url`.
 
 ### Database integration tests
 
-- Enforce ownership and account isolation for every table.
-- Return only visible revisions for reads, counts, and full-text search.
-- Save accepted mixed create/update suggestions atomically.
+- Enforce ownership, account isolation, and `entry_revisions`/`source_excerpts` immutability for every table.
+- Return only visible non-archived revisions for reads, counts, activity, and full-text/trigram search.
+- Verify that back-dated excerpts (`excerpt.chapter_number < current_chapter`) load candidates as of `excerpt.chapter_number` and do not leak later revisions into earlier chapters.
+- Save accepted mixed create/update suggestions and same-batch draft links atomically via RPC.
 - Roll back the complete batch when any accepted suggestion fails.
-- Reject stale base revisions and cross-novel links.
+- Reject stale base revisions, self-links, and cross-novel links at the database level.
+- Enforce per-account AI rate limits and cascade deletes cleanly when a novel is deleted.
 
 ### End-to-end Android and web tests
 
-Run the primary workflow with Maestro on an Android emulator or device and with Playwright in a desktop browser:
+Run the primary workflow with Maestro on an Android emulator or device and with Playwright in a desktop browser (using a local mail catcher for magic-link / OTP sign-in in test environments):
 
-1. Sign in through the platform-appropriate magic-link redirect and add an existing webnovel.
+1. Sign in through the platform-appropriate magic-link redirect or email OTP fallback and add an existing webnovel.
 2. Set current progress and add an entry manually.
-3. Paste an excerpt and receive deterministic fixture-backed AI suggestions.
+3. Paste an excerpt and receive deterministic fixture-backed AI suggestions (including same-batch links).
 4. Edit, accept, and reject different suggestions, then verify accepted revisions and citations.
 5. Search within one novel and across the library.
 6. Move progress backward and confirm that later content disappears everywhere.
 7. Move progress forward and confirm that the preserved revisions reappear.
-8. Open the same account on the other client and verify synchronized data.
+8. Archive a mistaken entry and confirm it disappears from views, links, counts, and search.
+9. Open the same account on the other client and verify synchronized data.
 
 Use a deterministic fake AI provider in tests; provider credentials are not required for the normal test suite. Perform a manually verified provider smoke test on Android and desktop web before deployment with a real API key.
 

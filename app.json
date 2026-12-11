@@ -1,0 +1,45 @@
+{
+  "expo": {
+    "name": "Webnovel Companion",
+    "slug": "webnovel-companion",
+    "version": "1.0.0",
+    "orientation": "default",
+    "scheme": "webnovelcompanion",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": false,
+    "splash": {
+      "backgroundColor": "#FAF7F2"
+    },
+    "android": {
+      "package": "com.webnovelcompanion.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#FAF7F2"
+      },
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "webnovelcompanion",
+              "host": "auth",
+              "pathPrefix": "/callback"
+            }
+          ],
+          "category": ["BROWSABLE", "DEFAULT"]
+        }
+      ]
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store"
+    ],
+    "experiments": {
+      "typedRoutes": false
+    }
+  }
+}

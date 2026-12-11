@@ -1,0 +1,107 @@
+appId: com.webnovelcompanion.app
+---
+# Maestro Android End-to-End Test: Primary 9-Step Spoiler-Safe Workflow
+- launchApp:
+    clearState: true
+
+# 1. Sign in via magic link / email OTP fallback
+- assertVisible: "Webnovel Companion"
+- tapOn:
+    id: "sign-in-email-input"
+- inputText: "reader1@example.com"
+- tapOn:
+    id: "sign-in-send-link"
+- assertVisible:
+    id: "sign-in-sent-banner"
+- tapOn:
+    id: "sign-in-otp-input"
+- inputText: "482910"
+- tapOn:
+    id: "sign-in-verify-otp"
+- assertVisible: "Your Reading Library"
+
+# Add an existing webnovel
+- tapOn:
+    id: "library-add-novel"
+- tapOn:
+    id: "novel-title-input"
+- inputText: "Lord of the Mysteries"
+- tapOn:
+    id: "novel-chapter-input"
+- eraseText: 2
+- inputText: "5"
+- tapOn:
+    id: "novel-form-submit"
+- assertVisible: "Lord of the Mysteries"
+
+# 2. Open novel and add an entry manually at Chapter 5
+- tapOn: "Lord of the Mysteries"
+- tapOn:
+    id: "novel-add-entry-btn"
+- tapOn:
+    id: "entry-name-input"
+- inputText: "Klein Moretti"
+- tapOn:
+    id: "entry-aliases-input"
+- inputText: "Zhou Mingrui"
+- tapOn:
+    id: "entry-summary-input"
+- inputText: "History graduate in Tingen."
+- tapOn:
+    id: "entry-form-submit"
+- assertVisible: "Klein Moretti"
+- back
+
+# Advance progress to Chapter 10
+- tapOn:
+    id: "progress-chapter-input"
+- eraseText: 2
+- inputText: "10"
+- tapOn:
+    id: "progress-apply"
+
+# 3 & 4. Paste Chapter 10 excerpt, review diff, and save accepted changes
+- tapOn:
+    id: "novel-paste-excerpt-btn"
+- tapOn:
+    id: "excerpt-text-input"
+- inputText: "Klein Moretti met Dunn Smith at Blackthorn Security Company."
+- tapOn:
+    id: "excerpt-generate-btn"
+- assertVisible: "Review Proposed Changes"
+- tapOn:
+    id: "review-save-accepted"
+- assertVisible: "Dunn Smith"
+
+# 5. Search within novel
+- tapOn:
+    id: "novel-search-input"
+- inputText: "Dunn"
+- assertVisible: "Dunn Smith"
+- eraseText: 4
+
+# 6. Move progress backward to Chapter 6 and verify later content disappears
+- tapOn:
+    id: "progress-chapter-input"
+- eraseText: 3
+- inputText: "6"
+- tapOn:
+    id: "progress-apply"
+- assertNotVisible: "Dunn Smith"
+
+# 7. Move progress forward to Chapter 10 and confirm preserved revisions reappear
+- tapOn:
+    id: "progress-chapter-input"
+- eraseText: 2
+- inputText: "10"
+- tapOn:
+    id: "progress-apply"
+- assertVisible: "Dunn Smith"
+
+# 8. Archive entry and confirm it disappears
+- tapOn: "Dunn Smith"
+- tapOn:
+    id: "entry-archive-btn"
+- tapOn:
+    id: "confirm-dialog-submit"
+- assertNotVisible: "Dunn Smith"

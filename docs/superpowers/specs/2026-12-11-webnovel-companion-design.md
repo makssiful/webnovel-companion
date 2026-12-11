@@ -174,7 +174,7 @@ If an entry changed after suggestions were generated, the server returns a confl
 Spoiler filtering is a database-query concern, not only a CSS or client-side rule.
 
 - All entry reads select the latest visible revision using the owning novel's current chapter.
-- Search indexes and queries only those visible revisions.
+- Search queries compute searchable text only from visible revisions; no stored search document may retain content beyond current progress.
 - Names, aliases, categories, summaries, details, quotes, related-entry labels, activity text, and result counts obey the same rule.
 - Hidden entries do not produce "hidden result" hints or contribute to visible counts.
 - AI update candidates contain no future revisions.

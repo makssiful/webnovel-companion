@@ -11,7 +11,7 @@ The application is a reading companion, not a fiction-writing tool. The reader a
 
 ## Goals
 
-- Sync a personal reading library and its glossaries between phone and computer.
+- Sync a personal reading library and its glossaries between an Android app and desktop web app.
 - Support manually created entries and AI-assisted entry suggestions.
 - Require human review before any AI suggestion changes the glossary.
 - Track each novel's current chapter and hide later information everywhere in the interface.
@@ -27,6 +27,7 @@ The application is a reading companion, not a fiction-writing tool. The reader a
 - Matching characters or concepts across different novels.
 - Generating fiction or answering questions from knowledge outside supplied excerpts.
 - Automatic chapter-progress updates.
+- An iOS release, although the shared client architecture must not prevent adding iOS later.
 
 ## Users and primary workflow
 
@@ -42,22 +43,23 @@ The primary workflow is:
 6. Search and browse the glossary at the current reading progress.
 7. Move progress forward or backward without deleting any entry history.
 
-Success means the reader can maintain glossaries for at least two novels on phone and computer, approve an AI update with its citation intact, and return to an earlier chapter without seeing later information.
+Success means the reader can maintain glossaries for at least two novels on Android and desktop web, approve an AI update with its citation intact, and return to an earlier chapter without seeing later information.
 
 ## Architecture
 
-Use a responsive Next.js App Router application written in TypeScript.
+Use a shared Expo Router and React Native application written in TypeScript, targeting Android and responsive desktop web through React Native Web. Keep platform-specific code limited to concerns such as authentication redirects and platform navigation so an iOS target can be added later without redesigning the domain or backend.
 
-- **Interface and server routes:** Next.js, deployed to Vercel or an equivalent Node.js host.
-- **Authentication and database:** Supabase Auth and Supabase PostgreSQL.
-- **Sign-in:** email magic link for the first release.
-- **Database access:** user-scoped Supabase access with row-level security; server-only secrets never reach the browser.
+- **Android client:** Expo/React Native, built as a production Android app with EAS Build or an equivalent local Android build.
+- **Desktop web client:** the same Expo Router interface exported for web and hosted as a static web application.
+- **Authentication, database, and server functions:** Supabase Auth, Supabase PostgreSQL, and Supabase Edge Functions.
+- **Sign-in:** email magic link with an Android deep-link redirect and a separate web redirect.
+- **Database access:** user-scoped Supabase access with row-level security; server-only secrets never reach either client.
 - **Search:** PostgreSQL full-text search over the latest visible revision of each entry.
-- **AI:** a server-side OpenAI Responses API integration using structured JSON output. The API key and model name come from server environment variables.
-- **Styling:** responsive semantic HTML and CSS components, with accessible labels, keyboard operation, visible focus, and mobile-friendly touch targets.
-- **Testing:** Vitest and Testing Library for units and components, database integration tests for security and transactions, and Playwright for browser workflows.
+- **AI:** a Supabase Edge Function that calls the OpenAI Responses API with structured JSON output. The API key and model name come from server-only environment variables.
+- **Styling:** shared responsive React Native components with accessible labels, keyboard operation on web, visible focus, Android back navigation, and mobile-friendly touch targets.
+- **Testing:** Jest with `jest-expo` and React Native Testing Library, database integration tests for security and transactions, Playwright for desktop web workflows, and Maestro for Android workflows.
 
-No separate search service, background worker, vector database, or general provider-abstraction layer is needed for the first release.
+No separate search service, background worker, vector database, general provider-abstraction layer, or independent desktop interface is needed for the first release.
 
 ## Interface
 
@@ -163,7 +165,7 @@ An accepted AI revision references its source excerpt and exact supporting quote
 3. The server loads only revisions visible at current progress and supplies them as update candidates.
 4. The server asks the model for structured create/update suggestions. The prompt requires use of only the supplied excerpt, complete replacement revisions, stable entry IDs for updates, and an exact supporting quote for every suggestion.
 5. The server validates the JSON schema, entry ownership, categories, chapter values, links, and exact quotes. Invalid output produces no glossary changes.
-6. The browser renders editable diffs. AI output is treated as untrusted input until reviewed.
+6. The active Android or web client renders editable diffs. AI output is treated as untrusted input until reviewed.
 7. The reader submits accepted suggestions with their original `base_revision_id` values where applicable.
 8. The server repeats validation, confirms that each base revision is still current, and saves accepted entries, revisions, relationships, and source excerpts in one transaction.
 
@@ -185,7 +187,7 @@ Spoiler filtering is a database-query concern, not only a CSS or client-side rul
 ## Error handling
 
 - Empty excerpts, excerpts over 40,000 characters, invalid chapter values, and malformed fields return actionable validation messages.
-- AI timeouts and provider failures leave the excerpt in the browser form for retry and write no glossary changes.
+- AI timeouts and provider failures leave the excerpt in the active client's form for retry and write no glossary changes.
 - Malformed or quote-invalid AI responses show a retryable generation error and write no glossary changes.
 - Unauthorized or spoiler-hidden resources return a generic not-found response.
 - Stale updates return a conflict response and reload the latest visible revision for review.
@@ -220,29 +222,29 @@ Spoiler filtering is a database-query concern, not only a CSS or client-side rul
 - Roll back the complete batch when any accepted suggestion fails.
 - Reject stale base revisions and cross-novel links.
 
-### End-to-end browser tests
+### End-to-end Android and web tests
 
-Run at phone and desktop viewport sizes:
+Run the primary workflow with Maestro on an Android emulator or device and with Playwright in a desktop browser:
 
-1. Sign in and add an existing webnovel.
+1. Sign in through the platform-appropriate magic-link redirect and add an existing webnovel.
 2. Set current progress and add an entry manually.
 3. Paste an excerpt and receive deterministic fixture-backed AI suggestions.
 4. Edit, accept, and reject different suggestions, then verify accepted revisions and citations.
 5. Search within one novel and across the library.
 6. Move progress backward and confirm that later content disappears everywhere.
 7. Move progress forward and confirm that the preserved revisions reappear.
-8. Open the same account in a second browser context and verify synchronized data.
+8. Open the same account on the other client and verify synchronized data.
 
-Use a deterministic fake AI provider in tests; provider credentials are not required for the normal test suite. Perform one manually verified provider smoke test before deployment with a real API key.
+Use a deterministic fake AI provider in tests; provider credentials are not required for the normal test suite. Perform a manually verified provider smoke test on Android and desktop web before deployment with a real API key.
 
 ## Release criteria
 
 The first release is ready when:
 
-- All automated tests and the production build pass.
-- The primary workflow succeeds at phone and desktop sizes.
-- Two novels can be maintained independently under one synced account.
+- All automated tests pass, the production web export succeeds, and the production Android build succeeds.
+- The primary workflow succeeds in the Android app and desktop web app.
+- Two novels can be maintained independently under one account synced between Android and desktop web.
 - Accepted AI changes retain exact source citations.
 - Spoiler-leak tests pass for direct URLs, search, counts, aliases, links, activity, and AI update candidates.
 - A second authenticated account cannot access the first account's data.
-- Deployment documentation identifies required environment variables and database migration steps.
+- Deployment documentation identifies required environment variables, database migration and Edge Function deployment steps, Android build/signing configuration, both magic-link redirects, and static web hosting configuration.

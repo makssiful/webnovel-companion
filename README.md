@@ -1,5 +1,7 @@
 # Webnovel Companion
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
+
 A private, spoiler-safe, AI-assisted glossary for reading long webnovels, built with **Expo Router + React Native + React Native Web** (targeting **Android** and **desktop web**) and **Supabase** (Auth, PostgreSQL with Row-Level Security, and Edge Functions).
 
 ## Features
